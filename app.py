@@ -1,4 +1,5 @@
 import os
+import base64
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
@@ -10,6 +11,165 @@ from sqlalchemy.exc import IntegrityError
 
 load_dotenv()
 st.set_page_config(page_title="ClearView IVF | Clinic Operations", page_icon="🌱", layout="wide")
+
+# ClearView Hospital & Fertility brand assets
+# The supplied clinic logo is embedded so no separate image upload is required.
+CLEARVIEW_LOGO_B64 = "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"
+CLEARVIEW_LOGO_BYTES = base64.b64decode(CLEARVIEW_LOGO_B64)
+
+# Brand palette sampled visually from the supplied logo:
+# slate blue, teal, white, and a restrained coral accent.
+st.markdown(
+    """
+    <style>
+    :root {
+        --cv-blue: #547D9B;
+        --cv-blue-dark: #365F7D;
+        --cv-teal: #35B8C2;
+        --cv-teal-light: #E8F7F8;
+        --cv-coral: #E85B68;
+        --cv-ink: #263746;
+        --cv-muted: #6C7B87;
+        --cv-border: #E2EAF0;
+        --cv-surface: #FFFFFF;
+        --cv-page: #F5F8FA;
+    }
+
+    .stApp {
+        background: var(--cv-page);
+        color: var(--cv-ink);
+    }
+
+    [data-testid="stHeader"] {
+        background: rgba(245, 248, 250, 0.92);
+    }
+
+    [data-testid="stSidebar"] {
+        background: #FFFFFF;
+        border-right: 1px solid var(--cv-border);
+    }
+
+    [data-testid="stSidebar"] > div:first-child {
+        background: #FFFFFF;
+    }
+
+    [data-testid="stSidebar"] [data-testid="stMarkdownContainer"] p {
+        color: var(--cv-muted);
+    }
+
+    [data-testid="stSidebar"] label {
+        color: var(--cv-ink) !important;
+        font-weight: 550;
+    }
+
+    [data-testid="stSidebar"] [role="radiogroup"] label {
+        border-radius: 9px;
+        padding: 0.38rem 0.55rem;
+        margin: 0.08rem 0;
+    }
+
+    [data-testid="stSidebar"] [role="radiogroup"] label:has(input:checked) {
+        background: var(--cv-teal-light);
+        color: var(--cv-blue-dark) !important;
+        border-left: 3px solid var(--cv-teal);
+    }
+
+    h1, h2, h3 {
+        color: var(--cv-blue-dark) !important;
+        letter-spacing: -0.02em;
+    }
+
+    h1 {
+        font-weight: 750 !important;
+    }
+
+    [data-testid="stMetric"] {
+        background: #FFFFFF;
+        border: 1px solid var(--cv-border);
+        border-top: 3px solid var(--cv-teal);
+        border-radius: 13px;
+        padding: 1rem 1.05rem;
+        box-shadow: 0 2px 8px rgba(45, 82, 108, 0.045);
+    }
+
+    [data-testid="stMetricLabel"] {
+        color: var(--cv-muted) !important;
+    }
+
+    [data-testid="stMetricValue"] {
+        color: var(--cv-blue-dark) !important;
+        font-weight: 750;
+    }
+
+    [data-testid="stDataFrame"], [data-testid="stTable"] {
+        border: 1px solid var(--cv-border);
+        border-radius: 10px;
+        overflow: hidden;
+        background: #FFFFFF;
+    }
+
+    .stButton > button, button[kind="primary"],
+    [data-testid="stFormSubmitButton"] button {
+        background: var(--cv-blue);
+        color: #FFFFFF;
+        border: 1px solid var(--cv-blue);
+        border-radius: 9px;
+        font-weight: 650;
+    }
+
+    .stButton > button:hover,
+    [data-testid="stFormSubmitButton"] button:hover {
+        background: var(--cv-blue-dark);
+        border-color: var(--cv-blue-dark);
+        color: #FFFFFF;
+    }
+
+    .stTextInput input, .stTextArea textarea,
+    [data-baseweb="select"] > div {
+        border-radius: 8px;
+    }
+
+    [data-testid="stExpander"] {
+        border: 1px solid var(--cv-border);
+        border-radius: 10px;
+        background: #FFFFFF;
+    }
+
+    [data-testid="stAlert"] {
+        border-radius: 10px;
+    }
+
+    .cv-sidebar-caption {
+        color: var(--cv-muted);
+        font-size: 0.82rem;
+        line-height: 1.45;
+        margin-top: -0.3rem;
+    }
+
+    .cv-environment {
+        background: #EAF6F7;
+        color: #286E76;
+        border: 1px solid #CDEBED;
+        border-radius: 9px;
+        padding: 0.65rem 0.75rem;
+        font-size: 0.78rem;
+        font-weight: 700;
+        letter-spacing: 0.025em;
+        line-height: 1.45;
+    }
+
+    .cv-main-accent {
+        height: 4px;
+        width: 100%;
+        background: linear-gradient(90deg, #547D9B 0%, #35B8C2 78%, #E85B68 100%);
+        border-radius: 4px;
+        margin: 0.1rem 0 1.2rem 0;
+    }
+    </style>
+    """,
+    unsafe_allow_html=True,
+)
+
 
 DB_URL = os.getenv("DATABASE_URL", "sqlite:///./data/clearview_dev.db")
 Path("data").mkdir(exist_ok=True)
@@ -491,9 +651,15 @@ except Exception as exc:
     st.exception(exc)
     st.stop()
 
-st.sidebar.title("🌱 ClearView IVF")
-st.sidebar.caption("Clinic Operations Workspace")
-st.sidebar.error("DEVELOPMENT • SYNTHETIC DATA ONLY")
+st.sidebar.image(CLEARVIEW_LOGO_BYTES, width=225)
+st.sidebar.markdown(
+    '<div class="cv-sidebar-caption">IVF Clinic Operations Workspace</div>',
+    unsafe_allow_html=True,
+)
+st.sidebar.markdown(
+    '<div class="cv-environment">DEVELOPMENT ENVIRONMENT<br>SYNTHETIC DATA ONLY</div>',
+    unsafe_allow_html=True,
+)
 pages = {
     "Overview": page_overview,
     "Patient registry": page_patients,
