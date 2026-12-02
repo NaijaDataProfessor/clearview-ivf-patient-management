@@ -1,0 +1,8 @@
+# Runtime: CPython 3.14.x (tested against the user's Python 3.14.2 installation)
+# Versions are intentionally unpinned so pip can select Python 3.14-compatible wheels.
+streamlit
+SQLAlchemy
+psycopg[binary]
+pandas
+plotly
+python-dotenv
