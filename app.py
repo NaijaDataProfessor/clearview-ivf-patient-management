@@ -165,6 +165,108 @@ st.markdown(
         border-radius: 4px;
         margin: 0.1rem 0 1.2rem 0;
     }
+
+    /* High-contrast form controls: readable labels and dark text on white fields */
+    [data-testid="stWidgetLabel"],
+    [data-testid="stWidgetLabel"] p,
+    [data-testid="stWidgetLabel"] label,
+    .stTextInput label,
+    .stTextArea label,
+    .stDateInput label,
+    .stSelectbox label,
+    .stMultiSelect label,
+    .stNumberInput label,
+    .stRadio label,
+    .stCheckbox label,
+    [data-testid="stForm"] label,
+    [data-testid="stExpander"] summary,
+    [data-testid="stExpander"] summary span {
+        color: #263746 !important;
+        font-weight: 700 !important;
+        opacity: 1 !important;
+    }
+
+    /* Text, date and number fields */
+    .stTextInput input,
+    .stTextArea textarea,
+    .stNumberInput input,
+    .stDateInput input,
+    [data-baseweb="input"] input,
+    [data-baseweb="textarea"] textarea,
+    [data-baseweb="select"] input {
+        background-color: #FFFFFF !important;
+        color: #172B3A !important;
+        -webkit-text-fill-color: #172B3A !important;
+        border: 1px solid #9AAEBC !important;
+        font-weight: 600 !important;
+        opacity: 1 !important;
+        caret-color: #365F7D !important;
+    }
+
+    /* Placeholder text remains visible without competing with entered text */
+    .stTextInput input::placeholder,
+    .stTextArea textarea::placeholder,
+    [data-baseweb="input"] input::placeholder,
+    [data-baseweb="textarea"] textarea::placeholder {
+        color: #667987 !important;
+        -webkit-text-fill-color: #667987 !important;
+        opacity: 1 !important;
+        font-weight: 500 !important;
+    }
+
+    /* Dropdowns and selected values */
+    [data-baseweb="select"] > div {
+        background-color: #FFFFFF !important;
+        color: #172B3A !important;
+        border-color: #9AAEBC !important;
+    }
+
+    [data-baseweb="select"] input,
+    [data-baseweb="select"] span,
+    [data-baseweb="select"] div {
+        color: #172B3A !important;
+        -webkit-text-fill-color: #172B3A !important;
+    }
+
+    /* Form containers and expander headings */
+    [data-testid="stForm"] {
+        background: #FFFFFF !important;
+        border: 1px solid #D5E0E7 !important;
+        border-radius: 11px !important;
+    }
+
+    [data-testid="stExpander"] details,
+    [data-testid="stExpander"] summary {
+        background: #FFFFFF !important;
+    }
+
+    /* Regular body copy and helper text */
+    [data-testid="stMarkdownContainer"] p,
+    [data-testid="stCaptionContainer"] p,
+    .stMarkdown, .stMarkdown p,
+    [data-testid="stHelp"] {
+        color: #344957;
+    }
+
+    /* Ensure disabled controls are still legible */
+    input:disabled,
+    textarea:disabled {
+        background-color: #F0F3F5 !important;
+        color: #526573 !important;
+        -webkit-text-fill-color: #526573 !important;
+        opacity: 1 !important;
+    }
+
+    /* Keyboard focus remains easy to identify */
+    .stTextInput input:focus,
+    .stTextArea textarea:focus,
+    .stNumberInput input:focus,
+    .stDateInput input:focus,
+    [data-baseweb="select"] > div:focus-within {
+        border: 2px solid #35AEB9 !important;
+        box-shadow: 0 0 0 2px rgba(53, 184, 194, 0.16) !important;
+    }
+
     </style>
     """,
     unsafe_allow_html=True,
