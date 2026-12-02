@@ -1,12 +1,13 @@
 import os
 import base64
 from datetime import date, datetime, timedelta
+from uuid import uuid4
 from pathlib import Path
 
 import pandas as pd
 import streamlit as st
 from dotenv import load_dotenv
-from sqlalchemy import create_engine, text
+from sqlalchemy import create_engine, inspect, text
 from sqlalchemy.exc import IntegrityError
 
 load_dotenv()
@@ -273,8 +274,31 @@ st.markdown(
 )
 
 
-DB_URL = os.getenv("DATABASE_URL", "sqlite:///./data/clearview_dev.db")
-Path("data").mkdir(exist_ok=True)
+def resolve_database_url():
+    """Use PostgreSQL from Streamlit secrets/environment; SQLite is local fallback."""
+    database_url = os.getenv("DATABASE_URL", "").strip()
+    if not database_url:
+        try:
+            database_url = str(st.secrets.get("DATABASE_URL", "")).strip()
+        except Exception:
+            database_url = ""
+
+    if database_url:
+        if database_url.startswith("postgres://"):
+            database_url = database_url.replace(
+                "postgres://", "postgresql+psycopg://", 1
+            )
+        elif database_url.startswith("postgresql://"):
+            database_url = database_url.replace(
+                "postgresql://", "postgresql+psycopg://", 1
+            )
+        return database_url
+
+    Path("data").mkdir(exist_ok=True)
+    return "sqlite:///./data/clearview_dev.db"
+
+
+DB_URL = resolve_database_url()
 engine = create_engine(DB_URL, future=True, pool_pre_ping=True)
 
 
@@ -295,8 +319,12 @@ def init_db():
             active INTEGER NOT NULL DEFAULT 1)""",
         f"""CREATE TABLE IF NOT EXISTS patients (
             id {id_def}, patient_code VARCHAR(40) UNIQUE NOT NULL,
-            first_name VARCHAR(120) NOT NULL, last_name VARCHAR(120) NOT NULL,
-            date_of_birth DATE, phone VARCHAR(40), email VARCHAR(255),
+            first_name VARCHAR(120) NOT NULL, middle_name VARCHAR(120),
+            last_name VARCHAR(120) NOT NULL, date_of_birth DATE,
+            phone VARCHAR(40), secondary_phone VARCHAR(40),
+            email VARCHAR(255), address TEXT, city VARCHAR(120),
+            state VARCHAR(120), country VARCHAR(120),
+            preferred_contact_method VARCHAR(30) DEFAULT 'Phone',
             registration_date DATE NOT NULL,
             status VARCHAR(30) NOT NULL DEFAULT 'Active',
             emr_patient_id VARCHAR(120), notes TEXT)""",
@@ -326,6 +354,26 @@ def init_db():
     with engine.begin() as conn:
         for statement in ddl:
             conn.execute(text(statement))
+
+    # Additive migration: preserve existing patient records and add new fields.
+    existing_columns = {
+        column["name"] for column in inspect(engine).get_columns("patients")
+    }
+    patient_migrations = {
+        "middle_name": "VARCHAR(120)",
+        "secondary_phone": "VARCHAR(40)",
+        "address": "TEXT",
+        "city": "VARCHAR(120)",
+        "state": "VARCHAR(120)",
+        "country": "VARCHAR(120)",
+        "preferred_contact_method": "VARCHAR(30) DEFAULT 'Phone'",
+    }
+    with engine.begin() as conn:
+        for column_name, column_type in patient_migrations.items():
+            if column_name not in existing_columns:
+                conn.execute(text(
+                    f"ALTER TABLE patients ADD COLUMN {column_name} {column_type}"
+                ))
 
 
 def query_df(sql, params=None):
@@ -469,87 +517,409 @@ def page_overview():
 
 
 def page_patients():
-    st.title("Patient registry")
-    st.caption("Development dataset only. All seeded identities are fictitious.")
-    with st.expander("＋ Register a patient"):
-        with st.form("patient_form", clear_on_submit=True):
-            a, b = st.columns(2)
-            first = a.text_input("First name *")
-            last = b.text_input("Last name *")
-            dob = a.date_input("Date of birth", value=date(1990, 1, 1),
-                               min_value=date(1920, 1, 1), max_value=date.today())
-            phone = b.text_input("Phone")
-            email = a.text_input("Email")
-            emr = b.text_input("Existing EMR patient ID (optional)")
-            if st.form_submit_button("Save patient"):
-                if not first.strip() or not last.strip():
-                    st.error("First name and last name are required.")
-                else:
-                    code = f"CV-{datetime.now():%y%m%d%H%M%S}"
-                    try:
-                        pid = execute_insert(
-                            """INSERT INTO patients
-                               (patient_code, first_name, last_name, date_of_birth,
-                                phone, email, registration_date, emr_patient_id)
-                               VALUES (:c, :f, :l, :dob, :ph, :em, :rd, :emr)""",
-                            {"c": code, "f": first.strip(), "l": last.strip(),
-                             "dob": dob, "ph": phone or None, "em": email or None,
-                             "rd": date.today(), "emr": emr or None},
-                        )
-                        audit("created", "patient", pid, code)
-                        st.success(f"Patient registered: {code}")
-                        st.rerun()
-                    except IntegrityError:
-                        st.error("A record with this patient code already exists. Please try again.")
-
-    search = st.text_input("Search by patient code, name, phone or EMR identifier")
-    df = query_df(
-        """SELECT id, patient_code, first_name, last_name, date_of_birth,
-                  phone, email, registration_date, status, emr_patient_id
-           FROM patients ORDER BY registration_date DESC"""
+    st.title("Patient management")
+    st.caption(
+        "Patient registration, searchable records and profile management. "
+        "Development environment — synthetic data only."
     )
-    if search:
-        mask = df.astype(str).apply(
-            lambda col: col.str.contains(search, case=False, na=False)
-        ).any(axis=1)
-        df = df[mask]
-    st.dataframe(df.drop(columns=["id"], errors="ignore"),
-                 width="stretch", hide_index=True)
 
+    # Patient registration
+    with st.expander("＋ Register a new patient", expanded=False):
+        with st.form("patient_form", clear_on_submit=True):
+            st.markdown("#### Patient identity")
+            c1, c2, c3 = st.columns(3)
+            first = c1.text_input("First name *")
+            middle = c2.text_input("Middle name")
+            last = c3.text_input("Last name *")
+
+            d1, d2 = st.columns(2)
+            dob_unknown = d1.checkbox("Date of birth not provided")
+            dob = d1.date_input(
+                "Date of birth", value=date(1990, 1, 1),
+                min_value=date(1920, 1, 1), max_value=date.today(),
+                disabled=dob_unknown,
+            )
+            d2.info("A unique ClearView patient ID is generated automatically.")
+
+            st.markdown("#### Contact information")
+            p1, p2 = st.columns(2)
+            phone = p1.text_input("Primary phone *")
+            secondary_phone = p2.text_input("Alternative phone")
+            email = p1.text_input("Email address")
+            contact_method = p2.selectbox(
+                "Preferred contact method", ["Phone", "Email", "SMS"]
+            )
+
+            st.markdown("#### Address")
+            address = st.text_input("Street address")
+            a1, a2, a3 = st.columns(3)
+            city = a1.text_input("City")
+            state = a2.text_input("State")
+            country = a3.text_input("Country", value="Nigeria")
+
+            st.markdown("#### Clinic reference")
+            emr = st.text_input("Existing EMR patient ID (optional)")
+            notes = st.text_area(
+                "Administrative notes",
+                help="Avoid entering sensitive clinical details in this prototype.",
+            )
+
+            submitted = st.form_submit_button("Register patient", type="primary")
+            if submitted:
+                errors = []
+                if not first.strip():
+                    errors.append("First name is required.")
+                if not last.strip():
+                    errors.append("Last name is required.")
+                if not phone.strip():
+                    errors.append("A primary phone number is required.")
+                if email.strip() and "@" not in email:
+                    errors.append("Enter a valid email address.")
+
+                if errors:
+                    for error in errors:
+                        st.error(error)
+                else:
+                    patient_code = (
+                        f"CV-{datetime.now():%y%m%d%H%M%S}-"
+                        f"{uuid4().hex[:4].upper()}"
+                    )
+                    patient_id = execute_insert(
+                        """INSERT INTO patients
+                           (patient_code, first_name, middle_name, last_name,
+                            date_of_birth, phone, secondary_phone, email,
+                            address, city, state, country,
+                            preferred_contact_method, registration_date,
+                            status, emr_patient_id, notes)
+                           VALUES
+                           (:code, :first, :middle, :last, :dob, :phone,
+                            :secondary_phone, :email, :address, :city, :state,
+                            :country, :contact_method, :registered, 'Active',
+                            :emr, :notes)""",
+                        {
+                            "code": patient_code, "first": first.strip(),
+                            "middle": middle.strip() or None, "last": last.strip(),
+                            "dob": None if dob_unknown else dob,
+                            "phone": phone.strip(),
+                            "secondary_phone": secondary_phone.strip() or None,
+                            "email": email.strip() or None,
+                            "address": address.strip() or None,
+                            "city": city.strip() or None, "state": state.strip() or None,
+                            "country": country.strip() or None,
+                            "contact_method": contact_method, "registered": date.today(),
+                            "emr": emr.strip() or None, "notes": notes.strip() or None,
+                        },
+                    )
+                    audit("created", "patient", patient_id,
+                          f"Patient registered with code {patient_code}")
+                    st.success(
+                        f"Patient registered successfully. Patient ID: {patient_code}"
+                    )
+                    st.rerun()
+
+    # Searchable registry
+    st.subheader("Patient registry")
+    registry = query_df(
+        """SELECT id, patient_code, first_name, middle_name, last_name,
+                  date_of_birth, phone, email, registration_date, status
+           FROM patients ORDER BY registration_date DESC, id DESC"""
+    )
+    s1, s2 = st.columns([2, 1])
+    search_term = s1.text_input(
+        "Search patient records",
+        placeholder="Patient ID, name, phone, email or EMR ID",
+    )
+    status_filter = s2.selectbox("Patient status", ["All", "Active", "Inactive"])
+
+    filtered = registry.copy()
+    if search_term.strip():
+        extra = query_df("SELECT id, emr_patient_id FROM patients")
+        searchable = registry.merge(extra, on="id", how="left")
+        mask = searchable.astype(str).apply(
+            lambda col: col.str.contains(
+                search_term.strip(), case=False, na=False, regex=False
+            )
+        ).any(axis=1)
+        filtered = registry.loc[mask]
+    if status_filter != "All":
+        filtered = filtered[filtered["status"] == status_filter]
+
+    total = len(registry)
+    active = int((registry["status"] == "Active").sum()) if total else 0
+    m1, m2, m3 = st.columns(3)
+    m1.metric("Total registered", total)
+    m2.metric("Active patients", active)
+    m3.metric("Inactive patients", total - active)
+
+    if not filtered.empty:
+        shown = filtered.copy()
+        shown["Patient name"] = (
+            shown[["first_name", "middle_name", "last_name"]]
+            .fillna("").astype(str).agg(" ".join, axis=1)
+            .str.replace(r"\s+", " ", regex=True).str.strip()
+        )
+        shown = shown.rename(columns={
+            "patient_code": "Patient ID",
+            "date_of_birth": "Date of birth",
+            "phone": "Primary phone",
+            "email": "Email",
+            "registration_date": "Registration date",
+            "status": "Status",
+        })
+        shown = shown[
+            ["Patient ID", "Patient name", "Date of birth", "Primary phone",
+             "Email", "Registration date", "Status"]
+        ]
+        st.dataframe(shown, width="stretch", hide_index=True)
+    else:
+        st.info("No patient records match the selected search and filters.")
+
+    st.divider()
     st.subheader("Patient profile")
     options = query_df(
-        "SELECT id, patient_code, first_name, last_name FROM patients ORDER BY patient_code"
+        """SELECT id, patient_code, first_name, middle_name, last_name
+           FROM patients ORDER BY patient_code"""
     )
-    if not options.empty:
-        choice = st.selectbox(
-            "Select patient", options.itertuples(index=False),
-            format_func=lambda r: f"{r.patient_code} — {r.first_name} {r.last_name}",
-        )
-        pid = int(choice.id)
-        profile = query_df("SELECT * FROM patients WHERE id=:id", {"id": pid})
+    if options.empty:
+        st.info("No patient profiles are available yet.")
+        return
+
+    selected = st.selectbox(
+        "Open patient profile", options.itertuples(index=False),
+        format_func=lambda r: (
+            f"{r.patient_code} — "
+            f"{' '.join(x for x in [r.first_name, r.middle_name, r.last_name] if x)}"
+        ),
+        key="patient_profile_selector",
+    )
+    patient_id = int(selected.id)
+    profile_df = query_df(
+        "SELECT * FROM patients WHERE id=:id", {"id": patient_id}
+    )
+    if profile_df.empty:
+        st.warning("The selected patient record could not be found.")
+        return
+    profile = profile_df.iloc[0]
+    full_name = " ".join(
+        str(x).strip()
+        for x in [profile["first_name"], profile.get("middle_name"), profile["last_name"]]
+        if pd.notna(x) and str(x).strip()
+    )
+
+    st.markdown(f"### {full_name}")
+    st.caption(f"Patient ID: {profile['patient_code']}")
+    if profile["status"] == "Active":
+        st.success("Patient status: Active")
+    else:
+        st.warning("Patient status: Inactive")
+
+    cycles_count = int(query_df(
+        "SELECT COUNT(*) AS n FROM ivf_cycles WHERE patient_id=:id",
+        {"id": patient_id},
+    ).iloc[0, 0])
+    appt_count = int(query_df(
+        "SELECT COUNT(*) AS n FROM appointments WHERE patient_id=:id",
+        {"id": patient_id},
+    ).iloc[0, 0])
+    k1, k2, k3 = st.columns(3)
+    k1.metric("Registration date", str(profile["registration_date"]))
+    k2.metric("IVF cycles", cycles_count)
+    k3.metric("Appointments", appt_count)
+
+    details_tab, history_tab, edit_tab = st.tabs(
+        ["Patient details", "Patient history", "Edit patient"]
+    )
+
+    with details_tab:
+        left, right = st.columns(2)
+        with left:
+            st.markdown("**Personal information**")
+            st.write("Full name:", full_name)
+            st.write(
+                "Date of birth:",
+                str(profile["date_of_birth"])
+                if pd.notna(profile["date_of_birth"]) else "Not provided",
+            )
+            st.write("Status:", profile["status"])
+            st.write("Registration date:", profile["registration_date"])
+        with right:
+            st.markdown("**Contact information**")
+            st.write("Primary phone:", profile["phone"] or "Not provided")
+            st.write("Alternative phone:", profile.get("secondary_phone") or "Not provided")
+            st.write("Email:", profile["email"] or "Not provided")
+            st.write("Preferred contact:", profile.get("preferred_contact_method") or "Phone")
+            address_parts = [
+                profile.get("address"), profile.get("city"),
+                profile.get("state"), profile.get("country"),
+            ]
+            address_value = ", ".join(
+                str(x) for x in address_parts if pd.notna(x) and str(x).strip()
+            )
+            st.write("Address:", address_value or "Not provided")
+            st.write("EMR reference:", profile["emr_patient_id"] or "Not linked")
+        if pd.notna(profile["notes"]) and str(profile["notes"]).strip():
+            st.markdown("**Administrative notes**")
+            st.write(profile["notes"])
+
+    with history_tab:
         cycles = query_df(
             """SELECT cycle_code, cycle_type, start_date, current_stage,
                       cycle_status, lead_clinician
                FROM ivf_cycles WHERE patient_id=:id ORDER BY start_date DESC""",
-            {"id": pid},
+            {"id": patient_id},
         )
-        appts = query_df(
+        appointments = query_df(
             """SELECT appointment_date, appointment_time, appointment_type,
                       assigned_to, status
-               FROM appointments WHERE patient_id=:id ORDER BY appointment_date DESC""",
-            {"id": pid},
+               FROM appointments WHERE patient_id=:id
+               ORDER BY appointment_date DESC, appointment_time DESC""",
+            {"id": patient_id},
         )
-        x, y = st.columns(2)
-        with x:
-            st.markdown("**Patient details**")
-            st.dataframe(profile.drop(columns=["id"], errors="ignore").T.rename(
-                columns={0: "Value"}), width="stretch")
-        with y:
-            st.markdown("**IVF cycle history**")
+        st.markdown("**IVF treatment cycles**")
+        if cycles.empty:
+            st.info("No IVF cycles are linked to this patient.")
+        else:
             st.dataframe(cycles, width="stretch", hide_index=True)
-        st.markdown("**Appointment history**")
-        st.dataframe(appts, width="stretch", hide_index=True)
+        st.markdown("**Appointments**")
+        if appointments.empty:
+            st.info("No appointments are linked to this patient.")
+        else:
+            st.dataframe(appointments, width="stretch", hide_index=True)
 
+        activities = []
+        for _, row in cycles.iterrows():
+            activities.append({
+                "Date": row["start_date"], "Activity": "IVF cycle created",
+                "Reference": row["cycle_code"],
+                "Details": f"{row['cycle_type']} — {row['current_stage']}",
+                "Status": row["cycle_status"],
+            })
+        for _, row in appointments.iterrows():
+            activities.append({
+                "Date": row["appointment_date"], "Activity": "Appointment",
+                "Reference": row["appointment_type"],
+                "Details": row["appointment_time"] or "",
+                "Status": row["status"],
+            })
+        st.markdown("**Patient journey timeline**")
+        if activities:
+            timeline = pd.DataFrame(activities)
+            timeline["_sort"] = pd.to_datetime(timeline["Date"], errors="coerce")
+            timeline = timeline.sort_values("_sort", ascending=False).drop(columns="_sort")
+            st.dataframe(timeline, width="stretch", hide_index=True)
+        else:
+            st.info("The journey timeline will populate as activity is recorded.")
+
+    with edit_tab:
+        st.warning(
+            "Update verified administrative details only. This prototype is not "
+            "approved for storing live clinical information."
+        )
+        current_dob = profile["date_of_birth"]
+        if isinstance(current_dob, datetime):
+            current_dob = current_dob.date()
+        missing_dob = pd.isna(current_dob)
+        if missing_dob:
+            current_dob = date(1990, 1, 1)
+
+        with st.form(f"edit_patient_{patient_id}"):
+            e1, e2, e3 = st.columns(3)
+            edit_first = e1.text_input("First name *", value=profile["first_name"] or "")
+            edit_middle = e2.text_input("Middle name", value=profile.get("middle_name") or "")
+            edit_last = e3.text_input("Last name *", value=profile["last_name"] or "")
+
+            d1, d2 = st.columns(2)
+            no_dob = d1.checkbox(
+                "Date of birth not provided", value=missing_dob,
+                key=f"missing_dob_{patient_id}",
+            )
+            edit_dob = d1.date_input(
+                "Date of birth", value=current_dob,
+                min_value=date(1920, 1, 1), max_value=date.today(),
+                disabled=no_dob, key=f"edit_dob_{patient_id}",
+            )
+            status_options = ["Active", "Inactive"]
+            edit_status = d2.selectbox(
+                "Patient status", status_options,
+                index=status_options.index(profile["status"])
+                if profile["status"] in status_options else 0,
+                key=f"edit_status_{patient_id}",
+            )
+
+            st.markdown("**Contact details**")
+            c1, c2 = st.columns(2)
+            edit_phone = c1.text_input("Primary phone *", value=profile["phone"] or "")
+            edit_secondary = c2.text_input(
+                "Alternative phone", value=profile.get("secondary_phone") or ""
+            )
+            edit_email = c1.text_input("Email address", value=profile["email"] or "")
+            contact_options = ["Phone", "Email", "SMS"]
+            old_contact = profile.get("preferred_contact_method") or "Phone"
+            edit_contact = c2.selectbox(
+                "Preferred contact method", contact_options,
+                index=contact_options.index(old_contact)
+                if old_contact in contact_options else 0,
+            )
+            edit_address = st.text_input("Street address", value=profile.get("address") or "")
+            a1, a2, a3 = st.columns(3)
+            edit_city = a1.text_input("City", value=profile.get("city") or "")
+            edit_state = a2.text_input("State", value=profile.get("state") or "")
+            edit_country = a3.text_input("Country", value=profile.get("country") or "")
+            edit_emr = st.text_input(
+                "Existing EMR patient ID", value=profile["emr_patient_id"] or ""
+            )
+            edit_notes = st.text_area(
+                "Administrative notes", value=profile["notes"] or ""
+            )
+
+            if st.form_submit_button("Save patient changes", type="primary"):
+                problems = []
+                if not edit_first.strip() or not edit_last.strip():
+                    problems.append("First name and last name are required.")
+                if not edit_phone.strip():
+                    problems.append("A primary phone number is required.")
+                if edit_email.strip() and "@" not in edit_email:
+                    problems.append("Enter a valid email address.")
+                if problems:
+                    for problem in problems:
+                        st.error(problem)
+                else:
+                    old_status = str(profile["status"])
+                    execute(
+                        """UPDATE patients SET
+                           first_name=:first, middle_name=:middle, last_name=:last,
+                           date_of_birth=:dob, phone=:phone,
+                           secondary_phone=:secondary_phone, email=:email,
+                           address=:address, city=:city, state=:state,
+                           country=:country, preferred_contact_method=:contact,
+                           status=:status, emr_patient_id=:emr, notes=:notes
+                           WHERE id=:id""",
+                        {
+                            "first": edit_first.strip(),
+                            "middle": edit_middle.strip() or None,
+                            "last": edit_last.strip(),
+                            "dob": None if no_dob else edit_dob,
+                            "phone": edit_phone.strip(),
+                            "secondary_phone": edit_secondary.strip() or None,
+                            "email": edit_email.strip() or None,
+                            "address": edit_address.strip() or None,
+                            "city": edit_city.strip() or None,
+                            "state": edit_state.strip() or None,
+                            "country": edit_country.strip() or None,
+                            "contact": edit_contact, "status": edit_status,
+                            "emr": edit_emr.strip() or None,
+                            "notes": edit_notes.strip() or None, "id": patient_id,
+                        },
+                    )
+                    audit("updated", "patient", patient_id,
+                          "Patient profile details updated")
+                    if old_status != edit_status:
+                        audit(
+                            "status_changed", "patient", patient_id,
+                            f"Patient status changed from {old_status} to {edit_status}",
+                        )
+                    st.success("Patient record updated successfully.")
+                    st.rerun()
 
 def page_cycles():
     st.title("IVF treatment cycles")
@@ -722,6 +1092,13 @@ def page_admin():
     st.title("System and audit information")
     st.warning("Development build only — not approved for live clinical use.")
     st.write("Database engine:", db_type())
+    if db_type() == "postgresql":
+        st.success("Connected to PostgreSQL.")
+    else:
+        st.warning(
+            "Using local SQLite development fallback. Configure DATABASE_URL "
+            "in Streamlit secrets to connect to shared PostgreSQL."
+        )
     st.write("Application environment:", os.getenv("APP_ENV", "development"))
     events = query_df(
         """SELECT event_time, username, action, entity_type, entity_id, details
@@ -764,7 +1141,7 @@ st.sidebar.markdown(
 )
 pages = {
     "Overview": page_overview,
-    "Patient registry": page_patients,
+    "Patient management": page_patients,
     "IVF treatment cycles": page_cycles,
     "Appointments": page_appointments,
     "Follow-up work queue": page_queue,
